@@ -10,16 +10,19 @@ local M = {}
 M.SPECIAL = "Þ"
 
 ---@class CmdlineState
----@field content {[1]: integer, [2]: string}[]
+---@field event? string
+---@field content {[1]: integer, [2]: string, [3]?: integer}[]
 ---@field pos number
 ---@field firstc string
 ---@field prompt string
 ---@field indent number
 ---@field level number
+---@field hl_id? number
 
 ---@class CmdlineInstance
 ---@field state CmdlineState
 ---@field offset integer
+---@field _text string?
 local CmdlineInstance = {}
 CmdlineInstance.__index = CmdlineInstance
 
@@ -38,18 +41,22 @@ function CmdlineInstance:new(state)
   local instance = setmetatable({}, self)
   instance.state = state or {}
   instance.offset = 0
+  instance._text = nil
   return instance
 end
 
 --- Get full cmdline text
 ---@return string
 function CmdlineInstance:get()
-  return table.concat(
-    vim.tbl_map(function(c)
-      return c[2]
-    end, self.state.content),
-    ""
-  )
+  if self._text == nil then
+    local parts = {}
+    local content = self.state.content or {}
+    for i = 1, #content do
+      parts[i] = content[i][2]
+    end
+    self._text = table.concat(parts)
+  end
+  return self._text
 end
 
 --- Determine the fixed display kind for the current cmdline
@@ -109,7 +116,7 @@ end
 
 --- Get cmdline byte length
 function CmdlineInstance:length()
-  return vim.fn.strlen(self:get())
+  return #self:get()
 end
 
 ---@type table<number, CmdlineInstance>
@@ -160,7 +167,7 @@ function CmdlineInstance:format(block)
 
   -- Add syntax highlight marker
   if format.lang then
-    block:append(CmdlineText.syntax(format.lang, 1, -vim.fn.strlen(cmd)))
+    block:append(CmdlineText.syntax(format.lang, 1, -#cmd))
   end
 
   -- Add cursor marker
@@ -171,7 +178,15 @@ function CmdlineInstance:format(block)
 end
 
 --- Handle cmdline_show event
-function M.on_show(event, content, pos, firstc, prompt, indent, level)
+---@param event string
+---@param content table
+---@param pos number
+---@param firstc string
+---@param prompt string
+---@param indent number
+---@param level number
+---@param hl_id? number
+function M.on_show(event, content, pos, firstc, prompt, indent, level, hl_id)
   local c = CmdlineInstance:new({
     event = event,
     content = content,
@@ -180,6 +195,7 @@ function M.on_show(event, content, pos, firstc, prompt, indent, level)
     prompt = prompt,
     indent = indent,
     level = level,
+    hl_id = hl_id,
   })
 
   -- Skip force-redraw events triggered by internal Neovim mechanisms.
@@ -191,8 +207,17 @@ function M.on_show(event, content, pos, firstc, prompt, indent, level)
 
   M.skipped = false
 
-  local last = M.cmdlines[level] and M.cmdlines[level].state
-  if not vim.deep_equal(c.state, last) then
+  local last = M.cmdlines[level]
+  if
+    not last
+    or c:get() ~= last:get()
+    or pos ~= last.state.pos
+    or firstc ~= last.state.firstc
+    or prompt ~= last.state.prompt
+    or indent ~= last.state.indent
+    or level ~= last.state.level
+    or hl_id ~= last.state.hl_id
+  then
     M.active = c
     M.cmdlines[level] = c
     M.update()
@@ -200,10 +225,13 @@ function M.on_show(event, content, pos, firstc, prompt, indent, level)
 end
 
 --- Handle cmdline_hide event
-function M.on_hide(_, level)
+---@param _ string
+---@param level number
+---@param _abort? boolean
+function M.on_hide(_, level, _abort)
   if M.cmdlines[level] then
     M.cmdlines[level] = nil
-    M.active = nil
+    M.active = M.last()
     M.update()
   end
 end
@@ -238,10 +266,6 @@ function M.on_render(_, buf, line, byte)
   if win == -1 then
     return
   end
-
-  -- Force a redraw to ensure cursor position is up-to-date.
-  -- This is needed for substitute commands and cmdpreview on Neovim < 0.11.
-  M.cmdline_force_redraw()
 
   local last = M.last()
   if not last then
@@ -288,16 +312,6 @@ function M.fix_cursor()
     vim.api.nvim_win_set_cursor(win, { M.position.bufpos.row, M.position.cursor })
     pcall(vim.api.nvim__redraw, { cursor = true, win = win, flush = true })
   end
-end
-
---- Force a redraw during substitute/cmdpreview by feeding a special char.
---- Only needed on Neovim < 0.11 where cursor position can become stale.
-function M.cmdline_force_redraw()
-  if vim.fn.has("nvim-0.11") == 1 then
-    -- Not needed on 0.11+
-    return
-  end
-  pcall(vim.api.nvim_feedkeys, M.SPECIAL .. Util.BS, "n", true)
 end
 
 --- Get the cmdline window if it's still valid

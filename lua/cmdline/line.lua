@@ -13,6 +13,10 @@ local function display_col_to_byte(text, display_col)
     return 0
   end
 
+  if #text == vim.api.nvim_strwidth(text) then
+    return math.min(display_col, #text)
+  end
+
   local byte = 0
   local width = 0
   local chars = vim.fn.strchars(text)
@@ -23,7 +27,7 @@ local function display_col_to_byte(text, display_col)
       break
     end
     width = width + char_width
-    byte = byte + vim.fn.strlen(char)
+    byte = byte + #char
     if width >= display_col then
       break
     end
@@ -67,9 +71,11 @@ end
 --- Get the concatenated text content
 ---@return string
 function M.content(self)
-  return table.concat(vim.tbl_map(function(text)
-    return text:content()
-  end, self._texts))
+  local parts = {}
+  for i = 1, #self._texts do
+    parts[i] = self._texts[i]:content()
+  end
+  return table.concat(parts)
 end
 
 --- Get the total display width

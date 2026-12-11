@@ -5,6 +5,7 @@ local Config = require("cmdline.config")
 local Cmdline = require("cmdline.cmdline")
 local View = require("cmdline.view")
 local Message = require("cmdline.message")
+local Treesitter = require("cmdline.treesitter")
 local Util = require("cmdline.util")
 
 local M = {}
@@ -80,39 +81,49 @@ function M._show_cursor()
   end
 end
 
+local HANDLERS = {
+  cmdline_show = function(event, content, pos, firstc, prompt, indent, level, hl_id)
+    Cmdline.on_show(event, content, pos, firstc, prompt, indent, level, hl_id)
+  end,
+  cmdline_hide = function(event, level, abort)
+    Cmdline.on_hide(event, level, abort)
+  end,
+  cmdline_pos = function(event, pos, level)
+    Cmdline.on_pos(event, pos, level)
+  end,
+  cmdline_special_char = function(event)
+    Cmdline.on_special_char(event)
+  end,
+  cmdline_block_show = function(event)
+    Cmdline.on_block_show(event)
+  end,
+  cmdline_block_append = function(event)
+    Cmdline.on_block_append(event)
+  end,
+  cmdline_block_hide = function(event)
+    Cmdline.on_block_hide(event)
+  end,
+}
+
+--- Check if Neovim's built-in ui2 cmdline is currently active
+---@return boolean
+local function is_ui2_active()
+  local ui2 = package.loaded["vim._core.ui2"]
+  return ui2 ~= nil
+    and ui2.wins ~= nil
+    and type(ui2.wins.cmd) == "number"
+    and vim.api.nvim_win_is_valid(ui2.wins.cmd)
+end
+
 --- Handle cmdline events from vim.ui_attach
 local function on_cmdline(event, ...)
   if Util.is_exiting() then
     return
   end
 
-  local handlers = {
-    cmdline_show = function(content, pos, firstc, prompt, indent, level)
-      Cmdline.on_show(event, content, pos, firstc, prompt, indent, level)
-    end,
-    cmdline_hide = function(level)
-      Cmdline.on_hide(event, level)
-    end,
-    cmdline_pos = function(pos, level)
-      Cmdline.on_pos(event, pos, level)
-    end,
-    cmdline_special_char = function()
-      Cmdline.on_special_char(event)
-    end,
-    cmdline_block_show = function()
-      Cmdline.on_block_show(event)
-    end,
-    cmdline_block_append = function()
-      Cmdline.on_block_append(event)
-    end,
-    cmdline_block_hide = function()
-      Cmdline.on_block_hide(event)
-    end,
-  }
-
-  local handler = handlers[event]
+  local handler = HANDLERS[event]
   if handler then
-    Util.try(handler, ...)
+    Util.try(handler, event, ...)
     return true -- we handled this event
   end
 end
@@ -120,6 +131,15 @@ end
 --- Enable the cmdline replacement
 function M.enable()
   if M._attached then
+    return
+  end
+
+  if is_ui2_active() then
+    vim.schedule(function()
+      vim.notify("cmdline.nvim disabled: Neovim built-in ui2 cmdline is active", vim.log.levels.WARN, {
+        title = "cmdline.nvim",
+      })
+    end)
     return
   end
 
@@ -132,29 +152,6 @@ function M.enable()
     end
     return on_cmdline(event, ...)
   end)
-
-  -- Fix incsearch on older Neovim
-  if vim.fn.has("nvim-0.10") == 0 then
-    local conceallevel
-    vim.api.nvim_create_autocmd("CmdlineEnter", {
-      group = vim.api.nvim_create_augroup("cmdline_incsearch", { clear = true }),
-      callback = function(e)
-        if e.match == "/" or e.match == "?" then
-          conceallevel = vim.wo.conceallevel
-          vim.opt_local.conceallevel = 0
-        end
-      end,
-    })
-    vim.api.nvim_create_autocmd("CmdlineLeave", {
-      group = vim.api.nvim_create_augroup("cmdline_incsearch_leave", { clear = true }),
-      callback = function(e)
-        if conceallevel and (e.match == "/" or e.match == "?") then
-          vim.opt_local.conceallevel = conceallevel
-          conceallevel = nil
-        end
-      end,
-    })
-  end
 
   -- Cleanup on exit
   vim.api.nvim_create_autocmd("VimLeavePre", {
@@ -184,15 +181,14 @@ function M.disable()
     end)
   end
 
-  -- Hide the popup
+  -- Hide the popup and clear parser cache
   View.get():hide()
+  Treesitter.clear()
 
   -- Detach from UI events
-  vim.ui_detach(Config.ns)
+  pcall(vim.ui_detach, Config.ns)
 
   -- Clear augroups
-  pcall(vim.api.nvim_del_augroup_by_name, "cmdline_incsearch")
-  pcall(vim.api.nvim_del_augroup_by_name, "cmdline_incsearch_leave")
   pcall(vim.api.nvim_del_augroup_by_name, "cmdline_cleanup")
 end
 

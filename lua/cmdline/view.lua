@@ -1,6 +1,7 @@
 --- Popup view for cmdline.nvim
 local Config = require("cmdline.config")
 local Popup = require("cmdline.popup")
+local Treesitter = require("cmdline.treesitter")
 local Util = require("cmdline.util")
 
 local M = {}
@@ -92,13 +93,19 @@ function View:fix_border()
     and self._popup.border.winid
     and vim.api.nvim_win_is_valid(self._popup.border.winid)
   then
-    local winhl = vim.api.nvim_win_get_option(self._popup.border.winid, "winhighlight") or ""
+    local winhl = vim.api.nvim_get_option_value("winhighlight", {
+      scope = "local",
+      win = self._popup.border.winid,
+    }) or ""
     if not winhl:find("IncSearch") then
       local hl = vim.split(winhl, ",")
       hl[#hl + 1] = "Search:"
       hl[#hl + 1] = "IncSearch:"
       winhl = table.concat(hl, ",")
-      vim.api.nvim_win_set_option(self._popup.border.winid, "winhighlight", winhl)
+      vim.api.nvim_set_option_value("winhighlight", winhl, {
+        scope = "local",
+        win = self._popup.border.winid,
+      })
     end
   end
 end
@@ -111,12 +118,7 @@ function View:render(message)
   end
   local buf = self._popup.bufnr
 
-  -- Set buffer options
-  Util.ignore_events(function()
-    vim.bo[buf].buftype = "nofile"
-    vim.bo[buf].filetype = "cmdline"
-    vim.bo[buf].modifiable = true
-  end)
+  vim.bo[buf].modifiable = true
 
   -- Clear namespace extmarks
   vim.api.nvim_buf_clear_namespace(buf, Config.ns, 0, -1)
@@ -209,6 +211,15 @@ function View:show(message, kind)
     self:create()
   end
 
+  local was_visible = self._visible
+    and self:is_mounted()
+    and self._popup.winid ~= nil
+    and vim.api.nvim_win_is_valid(self._popup.winid)
+    and (
+      self._popup._.border_mode ~= "split"
+      or (self._popup.border.winid ~= nil and vim.api.nvim_win_is_valid(self._popup.border.winid))
+    )
+
   if not self:is_mounted() then
     pcall(function()
       self._popup:mount()
@@ -220,21 +231,21 @@ function View:show(message, kind)
 
   -- Show popup and configure window
   if self:is_mounted() then
-    self._popup:show()
+    if not was_visible then
+      self._popup:show()
+      if self._popup.winid then
+        self:tag()
+        self:set_win_options(self._popup.winid)
+      end
+      self:fix_border()
+    end
+
     if self._popup.winid then
-      self:tag()
-      self:set_win_options(self._popup.winid)
-      -- Update layout with actual dimensions (also updates border text)
-      local layout_opts = Util.get_layout(
-        { width = message:width(), height = message:height() },
-        self._opts
-      )
       pcall(function()
-        self._popup:update_layout(layout_opts)
+        self._popup:update_layout(layout)
       end)
     end
 
-    self:fix_border()
     self._visible = true
   end
 end
@@ -251,6 +262,7 @@ function View:hide()
     end
     self._popup = nil
   end
+  Treesitter.clear()
 end
 
 -- Module-level singleton view instance

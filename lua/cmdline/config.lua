@@ -84,6 +84,10 @@ function M.setup_highlights()
     end
   end
   vim.api.nvim_set_hl(0, "CmdlineHiddenCursor", { blend = 100, nocombine = true })
+  local ts = package.loaded["cmdline.treesitter"]
+  if ts and ts.clear_hl_cache then
+    ts.clear_hl_cache()
+  end
 end
 
 --- Get popup options for the requested cmdline kind

@@ -399,7 +399,7 @@ function M.get_frame_lines(self)
       hl = hl.FloatTitle or hl.Normal
     end
     start_byte = vim.fn.byteidx(lines[1], 1 + left)
-    end_byte = start_byte + vim.fn.strlen(title)
+    end_byte = start_byte + #title
   end
 
   return lines, hl, start_byte, end_byte
@@ -600,6 +600,34 @@ function M._close_border(self)
   end
 end
 
+local function get_layout_signature(self)
+  local title = self._.border_text and self._.border_text.top or nil
+  if type(title) == "table" then
+    title = title[1] or title.text or title.content
+  end
+  return {
+    win_width = self._.win_width,
+    win_height = self._.win_height,
+    outer_width = self._.outer_width,
+    outer_height = self._.outer_height,
+    row = self._.row,
+    col = self._.col,
+    title = title,
+  }
+end
+
+local function layout_equal(a, b)
+  return a ~= nil
+    and b ~= nil
+    and a.win_width == b.win_width
+    and a.win_height == b.win_height
+    and a.outer_width == b.outer_width
+    and a.outer_height == b.outer_height
+    and a.row == b.row
+    and a.col == b.col
+    and a.title == b.title
+end
+
 --- Mount the popup (create buffer, open windows)
 function M.mount(self)
   if self._.loading or self._.mounted then
@@ -611,6 +639,7 @@ function M.mount(self)
   self:_buf_create()
   self:_open_border()
   self:_open_window()
+  self._.last_layout = get_layout_signature(self)
   self._.loading = false
   self._.mounted = true
 end
@@ -632,6 +661,7 @@ function M.unmount(self)
     self.bufnr = nil
   end
 
+  self._.last_layout = nil
   self._.loading = false
   self._.mounted = false
 end
@@ -646,10 +676,22 @@ function M.show(self)
     return self:mount()
   end
 
+  local has_border = self._.border_mode == "split" and self._.border_chars ~= nil
+  local win_valid = self.winid ~= nil and vim.api.nvim_win_is_valid(self.winid)
+  local border_valid = not has_border or (self.border.winid ~= nil and vim.api.nvim_win_is_valid(self.border.winid))
+  if win_valid and border_valid then
+    return
+  end
+
   self._.loading = true
   self:_resolve_layout()
-  self:_open_border()
-  self:_open_window()
+  if not border_valid then
+    self:_open_border()
+  end
+  if not win_valid then
+    self:_open_window()
+  end
+  self._.last_layout = get_layout_signature(self)
   self._.loading = false
 end
 
@@ -662,6 +704,7 @@ function M.hide(self)
   self._.loading = true
   self:_close_window()
   self:_close_border()
+  self._.last_layout = nil
   self._.loading = false
 end
 
@@ -685,6 +728,12 @@ function M.update_layout(self, config)
   end
 
   self:_resolve_layout()
+
+  local sig = get_layout_signature(self)
+  if layout_equal(sig, self._.last_layout) then
+    return
+  end
+  self._.last_layout = sig
 
   -- Update border
   if self._.border_mode == "split" and self.border.winid and vim.api.nvim_win_is_valid(self.border.winid) then

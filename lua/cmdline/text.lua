@@ -33,7 +33,7 @@ M.__index = M
 function M.new(content, highlight)
   local self = setmetatable({}, M)
   self._content = content or ""
-  self._length = vim.fn.strlen(self._content)
+  self._length = #self._content
   self._width = vim.api.nvim_strwidth(self._content)
 
   if highlight then
@@ -116,25 +116,28 @@ end
 ---@param ns_id number namespace id
 ---@param linenr number line number (1-indexed)
 ---@param byte_start number start byte position (0-indexed)
-function M._base_highlight(self, bufnr, ns_id, linenr, byte_start)
-  if not self.extmark then
+---@param opts? table prebuilt extmark options
+---@param length? number override byte length
+function M._base_highlight(self, bufnr, ns_id, linenr, byte_start, opts, length)
+  local source = opts or self.extmark
+  if not source then
     return
   end
 
-  local extmark = vim.deepcopy(self.extmark)
-  extmark.id = nil  -- always create fresh extmark
-
-  extmark.end_col = byte_start + self._length
-
-  -- Remove non-extmark fields
-  extmark.relative = nil
-  extmark.lang = nil
-  extmark.lines = nil
-
   -- Only set extmark if there's something to highlight
-  if extmark.hl_group or extmark.virt_text or extmark.conceal then
-    pcall(vim.api.nvim_buf_set_extmark, bufnr, ns_id, linenr - 1, byte_start, extmark)
+  if not (source.hl_group or source.virt_text or source.conceal) then
+    return
   end
+
+  local extmark = {}
+  for k, v in pairs(source) do
+    if k ~= "id" and k ~= "relative" and k ~= "lang" and k ~= "lines" and k ~= "col" and k ~= "length" then
+      extmark[k] = v
+    end
+  end
+  extmark.end_col = byte_start + (length or self._length)
+
+  pcall(vim.api.nvim_buf_set_extmark, bufnr, ns_id, linenr - 1, byte_start, extmark)
 end
 
 --- Highlight this text in a buffer
@@ -143,70 +146,54 @@ end
 ---@param linenr number line number (1-indexed)
 ---@param byte_start number start byte position (0-indexed)
 function M.highlight(self, bufnr, ns_id, linenr, byte_start)
-  if not self.extmark then
+  local orig = self.extmark
+  if not orig then
     return
   end
 
   -- Handle syntax highlighting
-  if self.extmark.lang then
-    local range = { linenr - self.extmark.lines, 0, linenr, byte_start + 1 }
-    if self.extmark.col then
-      range[2] = byte_start + self.extmark.col - 1
+  if orig.lang then
+    local range = { linenr - orig.lines, 0, linenr, byte_start + 1 }
+    if orig.col then
+      range[2] = byte_start + orig.col - 1
     end
-    if Treesitter.has_lang(self.extmark.lang) then
-      Treesitter.highlight(bufnr, ns_id, range, self.extmark.lang)
+    if Treesitter.has_lang(orig.lang) then
+      Treesitter.highlight(bufnr, ns_id, range, orig.lang)
     else
-      Syntax.highlight(bufnr, ns_id, range, self.extmark.lang)
+      Syntax.highlight(bufnr, ns_id, range, orig.lang)
     end
     return
   end
 
-  local byte_start_orig = byte_start
-
-  ---@type CmdlineExtmark
-  local orig = vim.deepcopy(self.extmark)
-  local extmark = self.extmark
-
   local col_start = 0
-
-  if extmark.relative or self.on_render then
-    ---@type string
-    local line = vim.api.nvim_buf_get_text(bufnr, linenr - 1, 0, linenr - 1, byte_start, {})[1]
+  if orig.relative or self.on_render then
+    local line = vim.api.nvim_buf_get_text(bufnr, linenr - 1, 0, linenr - 1, byte_start, {})[1] or ""
     col_start = vim.api.nvim_strwidth(line)
   end
 
-  if extmark.relative then
-    if extmark.virt_text_win_col then
-      extmark.virt_text_win_col = extmark.virt_text_win_col + col_start
-    end
-    if extmark.col then
-      extmark.col = extmark.col + byte_start
-    end
-    extmark.relative = nil
-  end
-
-  local length = self._length
-  if extmark.length then
-    self._length = extmark.length
-    extmark.length = nil
-  end
-
-  if extmark.col then
-    ---@type number
-    byte_start = extmark.col
-    extmark.col = nil
-  end
-
   if self.enabled ~= false then
-    self:_base_highlight(bufnr, ns_id, linenr, byte_start)
+    local target_byte = byte_start
+    local target_length = orig.length or self._length
+    local opts = {}
+    for k, v in pairs(orig) do
+      if k ~= "id" and k ~= "relative" and k ~= "lang" and k ~= "lines" and k ~= "col" and k ~= "length" then
+        opts[k] = v
+      end
+    end
+
+    if orig.relative and orig.virt_text_win_col then
+      opts.virt_text_win_col = orig.virt_text_win_col + col_start
+    end
+    if orig.col then
+      target_byte = orig.relative and (byte_start + orig.col) or orig.col
+    end
+
+    self:_base_highlight(bufnr, ns_id, linenr, target_byte, opts, target_length)
   end
 
   if self.on_render then
-    self.on_render(self, bufnr, linenr, byte_start_orig, col_start)
+    self.on_render(self, bufnr, linenr, byte_start, col_start)
   end
-
-  self._length = length
-  self.extmark = orig
 end
 
 --- Render text to buffer and apply highlighting

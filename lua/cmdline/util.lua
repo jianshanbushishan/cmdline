@@ -2,7 +2,7 @@
 --- Standalone implementation (no NUI dependency)
 local M = {}
 
-M.islist = vim.islist or vim.tbl_islist
+M.islist = vim.islist
 
 function M.t(str)
   return vim.api.nvim_replace_termcodes(str, true, true, true)
@@ -43,8 +43,16 @@ function M.protect(fn, opts)
   end
 end
 
+local function default_error_handler(err)
+  vim.schedule(function()
+    vim.notify(err, vim.log.levels.ERROR, { title = "cmdline.nvim" })
+  end)
+  return err
+end
+
 function M.try(fn, ...)
-  return M.protect(fn)(...)
+  local ok, result = xpcall(fn, default_error_handler, ...)
+  return ok and result or nil
 end
 
 function M.redraw()
